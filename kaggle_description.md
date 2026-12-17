@@ -1,6 +1,11 @@
-121,869 labelled `(0.1° cell, day)` rows for northern Algeria, built from **NASA FIRMS**
+129,457 labelled `(0.1° cell, day)` rows for northern Algeria, built from **NASA FIRMS**
 satellite fire detections, **Open-Meteo** ERA5-Land reanalysis weather, and **MODIS**
-vegetation indices across 14 fire seasons (2012–2025).
+vegetation indices across 15 fire seasons (2012–2026). Plus a 2.9M-row unsampled panel of
+every Algerian cell on every season day.
+
+**New in v4:** the 2026 season, a second satellite (NOAA-20), soil moisture, land cover,
+`country`, burn history back to 1984, and `panel_full.parquet`. The 121,869 v3 rows are
+unchanged. See *What's new in v4* below.
 
 This is not a scraped CSV — it is a sampled panel with a deliberate design, and the
 design is the point. Please read the four warnings below before modelling.
@@ -9,15 +14,16 @@ design is the point. Please read the four warnings below before modelling.
 
 ## ⚠️ Read this before you model
 
-**1. Three columns leak the label perfectly. Drop them.**
+**1. Four columns leak the label. Drop them.**
 
 | Column | Why it leaks |
 |---|---|
 | `sample_kind` | literally `positive` / `matched_negative` |
 | `n_detections` | exactly `0` for every negative, `≥1` for every positive |
-| `max_frp` | `NaN` for all 91,518 negatives |
+| `max_frp` | `NaN` for all 97,778 negatives |
+| `n_detections_noaa20` | a second satellite seeing the same fire: ≥1 on 44% of positives, 0.7% of negatives |
 
-Any one of them alone gives PR-AUC 1.0. They exist for analysis (how big was the fire?)
+The first three alone give PR-AUC 1.0. They exist for analysis (how big was the fire?)
 and only have values *because* a fire happened. Use the **26 model features** listed
 below. A realistic honest score is **PR-AUC ≈ 0.46–0.58**.
 
@@ -26,10 +32,11 @@ directions: `doy` looks like bookkeeping but **is** a model feature, and `ndvi_a
 looks like a feature but is **not** trained on (see warning 4). Getting both wrong still
 yields 26 columns, so the count looks right while the set is not. List them explicitly.
 
-**2. The 24.9% positive rate is not the real fire rate.**
+**2. The 24.5% positive rate is not the real fire rate.**
 
 It is a sampling artefact — every positive was matched with 3 negatives by construction.
-The real rate is roughly **1 fire-day per 100 eligible cell-days in season**. Any absolute
+The real rate is roughly **1 fire-day per 100 eligible cell-days in season** (1.2% in
+`panel_full.parquet`, which is not sampled). Any absolute
 probability a model outputs is on the sampled scale and must be prior-corrected before it
 means anything.
 
@@ -38,7 +45,8 @@ means anything.
 VIIRS cannot see through cloud, and cloudy days are systematically both wetter *and* less
 observable. Part of any learned "rain → no fire" relationship is satellite blindness
 rather than fire physics. No sampling scheme fixes this. It is the most important caveat
-on any result from this data.
+on any result from this data. NOAA-20 puts a number on part of it: it saw fire on 0.72% of
+`label = 0` rows, which you can drop or relabel.
 
 **4. For vegetation, use the raw level — not the anomaly.**
 
@@ -74,7 +82,8 @@ Two consequences worth knowing:
 
 - The geographic shortcut is not discouraged — it is **arithmetically unavailable**.
 - Any purely static per-cell feature (elevation, land cover, slope) has **no main
-  effect** by construction. Only time-varying information can help.
+  effect** by construction. It can still help through interactions with weather: land
+  cover adds +0.007 PR-AUC (see below).
 
 Candidate cells are land that burned on ≥2 days in ≥2 distinct years, so "is there fuel
 here?" cannot be the discriminator either.
@@ -85,14 +94,17 @@ here?" cannot be the discriminator either.
 
 | File | Rows | Notes |
 |---|---|---|
-| `dataset.csv` | 121,869 | the full panel |
-| `dataset.parquet` | 121,869 | same data, typed and 3× smaller |
+| `dataset.csv` | 129,457 | the sampled panel |
+| `dataset.parquet` | 129,457 | same data, typed and 4× smaller |
+| `panel_full.parquet` | 2,912,355 | every Algerian cell on every season day 2012–2026, unsampled, same columns + `ambiguous` |
 
-Grain is one `(cell_id, date)` pair — unique, zero duplicates.
+Grain is one `(cell_id, date)` pair — unique, zero duplicates. In `panel_full`,
+`ambiguous = True` marks no-fire days the sampler would refuse to use as negatives (within 3
+days of a fire in the cell, or a neighbour burning that day).
 
 ---
 
-## Columns (37)
+## Columns (50)
 
 **Keys (6)** — `cell_id`, `lat`, `lon`, `date`, `year`, `doy`
 `lat`/`lon` are for mapping. Feeding them to a model hands back the geographic shortcut
@@ -141,7 +153,19 @@ which is the label in disguise. That is why `ndvi_stale_days` is never 0 (median
 Missing on 0.05% of rows: four coastal cells that are ~95% sea, where MODIS masks the
 water and too few land pixels remain.
 
-**Split (1)** — `split`: `train` (2012–2023) / `val` (2024) / `test` (2025)
+**Split (1)** — `split`: `train` (2012–2023) / `val` (2024) / `test` (2025) / `test_2026`
+
+**New in v4 (13)**
+- `soil_moisture_0_7cm`, `soil_moisture_7_28cm` — ERA5-Land daily mean, m³/m³
+- `lc_tree`, `lc_shrub`, `lc_grass`, `lc_crop`, `lc_built`, `lc_bare`, `lc_water` — share of
+  the cell in each ESA WorldCover 2021 class (one snapshot for every year)
+- `country` — ISO3 of the country covering most of the cell
+- `algeba_years_since_burn`, `algeba_burned_frac_5y` — Landsat burn history (ALGEBA,
+  1984–2025), earlier years only. Empty = no burn since 1984
+- `n_detections_noaa20` — **a leak, see warning 1.** NaN before NOAA-20's first season
+  (2018), which is not the same as 0
+
+The 2026 rows have no vegetation (`ndvi*`) yet.
 
 ---
 
@@ -199,6 +223,26 @@ hand-built rolling windows.
 
 ---
 
+## What's new in v4
+
+The 2026 season (7,588 rows, Algerian cells only) is the last full season from Suomi NPP,
+which stopped on 2 November 2026. Each cell gets its usual number of negatives, so the
+season's base rate is comparable to the others.
+
+Each new feature group added to the tuned LightGBM, same 5 year-grouped folds:
+
+| Added | PR-AUC | Folds better |
+|---|---|---|
+| land cover | 0.5787 → 0.5860 | 5/5 |
+| soil moisture | 0.5787 → 0.5816 | 5/5 |
+| ALGEBA burn history | 0.5787 → 0.5814 | 4/5 |
+
+Tested and dropped: days from Eid al-Adha scored +0.039, but a fake Eid 45 days off
+scored +0.034 and `year` alone +0.042. Eid drifts ~11 days a year, so together with `doy`
+it encodes the year, and the fire rate drifts across years.
+
+---
+
 ## Limitations
 
 1. `label = 0` means no detection, not no fire (see above).
@@ -206,7 +250,7 @@ hand-built rolling windows.
    larger events.
 3. Cells are previously-burned land only — the data does not describe never-burned forest,
    and a tree model trained on it cannot extrapolate to desert or urban terrain.
-4. The cell universe was built from all 14 years including the test year, so test metrics
+4. The cell universe was built from the 2012–2025 detections, including the test year, so test metrics
    describe fire-prone land rather than arbitrary terrain.
 5. Weather is ~11 km reanalysis, not station data — slope, aspect and valley winds are
    unresolved.
@@ -231,14 +275,14 @@ Only the Spanish group is unambiguous — the sea separates it from everything e
 western and eastern groups sit on borders that do not follow lines of longitude, so the
 exact split is not determined here. Together the three are ~12% of cells.
 
-The Spanish cells are 427 rows (0.35%) with an identical positive rate (24.8% vs 24.9%),
+The Spanish cells are 427 rows (0.35%) with an identical positive rate (24.8% vs 24.9% across v3),
 but a different climate: their fire days average 27.3 °C max temperature and 38.0% minimum
 RH, against 32.6 °C and 26.5% for Algerian fire days. A cooler, wetter fire regime.
 
 **This is not leakage.** Negatives are matched within the same cell, so a Moroccan cell is
 only ever compared with itself. It widens the study area; it does not contaminate the
-label. If you want strictly Algerian rows, filter with a country polygon
-(e.g. Natural Earth admin-0) — a latitude/longitude rule cannot do it correctly.
+label. For strictly Algerian rows, filter with `country == "DZA"` (1,269 of 1,423 cells,
+from Natural Earth polygons). A latitude/longitude rule cannot do it correctly.
 
 ---
 
@@ -265,6 +309,15 @@ Released under **CC BY 4.0**. Please attribute:
 > Vegetation indices from MODIS/Terra MOD13Q1 v061, courtesy of the NASA Land Processes
 > Distributed Active Archive Center (LP DAAC), USGS/EROS, accessed through Google Earth
 > Engine.
+>
+> Soil moisture contains modified Copernicus Climate Change Service information. 2026
+> weather for most cells is rebuilt from ECMWF IFS data in the Open-Meteo open data bucket.
+>
+> © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)
+> processed by ESA WorldCover consortium.
+>
+> Burned area: Kouachi, M. E. et al. (2026). ALGEBA v1.0, doi:10.5281/zenodo.20276920,
+> CC BY 4.0. Country boundaries: Natural Earth.
 
 **This data has been modified from its sources.** FIRMS 375 m detection pixels are
 filtered to `type == 0` and collapsed to (0.1° cell, day) events; Open-Meteo hourly
@@ -274,4 +327,4 @@ averaged over each 0.1° cell polygon at 250 m, scaled by 0.0001, and difference
 a 2000–2011 per-cell seasonal normal. Rows are a sampled panel, not a complete grid.
 Neither the raw detections, the raw reanalysis, nor any MODIS imagery are redistributed
 here. MODIS land products carry no restrictions on subsequent use or redistribution.
-Neither NASA nor Open-Meteo endorses this work.
+None of these providers endorses this work.
