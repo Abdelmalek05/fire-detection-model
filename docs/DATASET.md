@@ -174,6 +174,59 @@ masks the water and too few land pixels remain.
 
 ---
 
+## Extension: 2026 season, extra columns, full daily panel
+
+Built by [extend_dataset.py](../scripts/extend_dataset.py) from the published file,
+whose rows are never changed. A row the script would alter or duplicate stops the build.
+
+**2026 rows** (`split = test_2026`). The last full season from Suomi NPP, which stopped
+on 2 November 2026. Algerian cells only. Each cell gets its usual number of negatives per
+season, not 3x its 2026 fires, so the season's base rate is comparable to the others.
+Vegetation columns are empty for 2026 until `scripts/fetch_ndvi.py --from-year 2026
+--to-year 2026` is run. 2026 weather for cells beyond the first 300 is rebuilt from the
+ECMWF IFS hours the Open-Meteo API itself serves, read from its open archive
+(`fetch_extras.py archive`), because the free API quota would take days. On 300 cells
+fetched both ways, wind, rain and mean temperature are identical, temp_min differs
+by 0.1 °C and rh_min by 0.1 points on average.
+
+| Column | Meaning |
+|---|---|
+| `soil_moisture_0_7cm`, `soil_moisture_7_28cm` | ERA5-Land daily mean, m³/m³ |
+| `country` | ISO3 country covering most of the cell (Natural Earth) |
+| `lc_tree` … `lc_water` | share of the cell per ESA WorldCover 2021 class. One snapshot, applied to every year. The rest is wetland |
+| `algeba_years_since_burn` | years since any of the cell last burned in ALGEBA (Landsat, 1984–2025). Earlier years only. Empty = no burn since 1984 |
+| `algeba_burned_frac_5y` | share of the cell burned in the 5 years before this one, ALGEBA |
+| `n_detections_noaa20` | qualifying NOAA-20 detections. NaN before that satellite's first full season, which is not 0 |
+
+⚠️ **`n_detections_noaa20` is a label, not a feature.** Use it to find `label = 0` rows
+where a second satellite did see fire. It is not folded into `label`, because that would
+make fires jump in the year the satellite joined.
+
+⚠️ `country` and `lc_*` are static per cell, so they have no main effect under matched
+sampling. They are for filtering (`country == "DZA"`) and for telling likely crop burning
+from forest fire.
+
+**`panel_full.parquet`** holds every Algerian cell on every season day, unsampled, with no
+cap on positives. Use it to measure precision at the real base rate. `ambiguous = True`
+marks unlabelled days within 3 days of a fire in that cell, or with a neighbour burning
+that day: the days the sampler refuses to call fire-free.
+
+```bash
+pip install omfiles rasterio shapely pyshp
+# put the published Kaggle v3 dataset.parquet in data/published/ first
+python scripts/fetch_extras.py soil && python scripts/fetch_extras.py land
+python scripts/fetch_extras.py weather          # slow: free API quota
+python scripts/extend_dataset.py firms          # needs FIRMS_MAP_KEY
+python scripts/extend_dataset.py build && python scripts/extend_dataset.py panel
+```
+
+Extra attribution: soil moisture contains modified Copernicus Climate Change Service
+information via Open-Meteo (CC BY 4.0). Land cover © ESA WorldCover project 2021, contains
+modified Copernicus Sentinel data (CC BY 4.0). Boundaries: Natural Earth (public domain). Burned area: Kouachi et al. (2026), ALGEBA v1.0,
+doi:10.5281/zenodo.20276920 (CC BY 4.0). Download `ALGEBA_1984_2025_v1.0.gpkg` into `data/raw/`.
+
+---
+
 ## Splits
 
 Split **by year, never randomly** — one wildfire burns for several days, so a
