@@ -83,7 +83,11 @@ def load_detections(cfg):
         return pd.DataFrame(
             columns=["cell_id", "date", "year", "confidence", "frp", "lat", "lon"]
         )
-    det = pd.concat(frames, ignore_index=True)
+    return clean(pd.concat(frames, ignore_index=True), cfg)
+
+
+def clean(det, cfg):
+    """Raw FIRMS rows -> vegetation detections snapped to the grid."""
     det = det[det["type"] == 0].copy()
     det["date"] = pd.to_datetime(det["acq_date"])
     det["year"] = det["date"].dt.year

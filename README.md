@@ -4,7 +4,8 @@ Predicting daily wildfire risk for northern Algeria from **NASA FIRMS** satellit
 detections and **Open-Meteo** reanalysis weather — dataset built from live APIs, not
 downloaded ready-made.
 
-**121,869 labelled cell-days · 14 fire seasons (2012–2025) · 1,423 grid cells · 6.06M weather readings**
+**129,457 labelled cell-days · 15 fire seasons (2012–2026) · 1,423 grid cells · 2 satellites**
++ a 2.9M-row unsampled daily panel at the real fire rate
 
 ```
 PR-AUC 0.578 · ROC-AUC 0.791 · recall 0.803 at threshold 0.19
@@ -14,7 +15,7 @@ PR-AUC 0.578 · ROC-AUC 0.791 · recall 0.803 at threshold 0.19
 The comparable public dataset — UCI "Algerian Forest Fires" — has 244 rows from two
 regions in one summer. This one covers every fire season since VIIRS came online.
 
-**Download the dataset:** [on Kaggle](https://www.kaggle.com/datasets/abdelmaleknedjar/algeria-wildfire-risk-121k-labelled-cell-days) — all 121,869 rows, no API key needed.
+**Download the dataset:** [on Kaggle](https://www.kaggle.com/datasets/abdelmaleknedjar/algeria-wildfire-risk-121k-labelled-cell-days), no API key needed.
 Also attached to [the latest release](../../releases/latest).
 
 **Documentation:** [dataset dictionary](docs/DATASET.md) ·
@@ -22,12 +23,37 @@ Also attached to [the latest release](../../releases/latest).
 
 ---
 
+## What's new in v4
+
+| | v3 | v4 |
+|---|---|---|
+| Labelled rows | 121,869 | **129,457** (+ the 2026 season, Algerian cells only) |
+| Columns | 37 | **50** |
+| Satellites | Suomi NPP | + **NOAA-20**, as a separate column |
+| Unsampled panel | – | **`panel_full.parquet`**, 2.9M cell-days, fire rate 1.2% |
+
+The published rows are unchanged. New columns: soil moisture (ERA5-Land), land cover
+(ESA WorldCover), `country`, burn history back to 1984 (ALGEBA, Landsat) and NOAA-20
+detections. Added one at a time to the tuned LightGBM below, same folds:
+
+| Added | PR-AUC | Folds better |
+|---|---|---|
+| land cover | 0.5787 → 0.5860 | 5/5 |
+| soil moisture | 0.5787 → 0.5816 | 5/5 |
+| ALGEBA burn history | 0.5787 → 0.5814 | 4/5 |
+
+Two findings: NOAA-20 saw a fire on **0.72%** of the `label = 0` rows, and **11% of cells**
+are in Tunisia, Morocco or Spain (filter with `country == "DZA"`). Details in
+[docs/DATASET.md](docs/DATASET.md#extension-2026-season-extra-columns-full-daily-panel).
+The 2026 rows have no NDVI yet.
+
+---
+
 ## The result
 
 Five-fold cross-validation, **grouped by year**, threshold fitted on an inner held-out
-year and never on the fold being scored:
-
-Each rung adds one *kind* of information, not one column:
+year and never on the fold being scored. Each rung adds one *kind* of information, not
+one column:
 
 | Features | PR-AUC | ROC-AUC | Precision | Recall | F1 |
 |---|---|---|---|---|---|
@@ -164,6 +190,7 @@ contains fragments of the same multi-day fires.
 | `class_weight="balanced"` | 0.5594 → 0.5606 — inside noise |
 | Undersampling to 50/50 | 0.5594 → 0.5570 — discards half the negatives, gains nothing |
 | NDVI **anomalies** instead of the raw level | **−0.0009** — subtracting each cell's seasonal norm deletes the fuel-type signal that makes NDVI useful |
+| Days from Eid al-Adha | **+0.039, and fake.** A fake Eid 45 days off scored +0.034, `year` alone +0.042: Eid drifts ~11 days a year, so with `doy` it encodes the year |
 
 The balancing experiment carries its own lesson. Trained on balanced data and scored on
 **balanced** folds, the same model reports **0.7746** — because the PR-AUC baseline moved
@@ -199,8 +226,9 @@ January?"
 | Features | weather + FWI, **no coordinates** | prevents geography re-entering through lat/lon |
 
 A consequence worth naming: because negatives come from the same cells as positives, **any
-purely static per-cell feature carries no main effect** — elevation, land cover and slope
-are all provably empty in this design. Only time-varying information can help.
+purely static per-cell feature carries no main effect**. That does not make them useless:
+like the NDVI level, land cover still interacts with weather, and measured +0.007 PR-AUC
+(5/5 folds) in v4.
 
 ### Features (21)
 
@@ -224,12 +252,12 @@ notebooks/        all modelling
   01              dataset overview and physical sanity checks
   02              model comparison + the random-split leakage demonstration
   03              threshold calibration, base-rate correction, final artifact
-scripts/          operational entry points
+scripts/          operational entry points; v4: fetch_extras.py, extend_dataset.py
 artifacts/        model.joblib + metrics.json (threshold and base rates live here)
 data/sample/      3,598 committed rows — explore without an API key
                   regenerate with scripts/make_sample.py
 docs/             dataset dictionary
-tests/            68 tests, none touching the network
+tests/            106 tests, none touching the network
 ```
 
 ## Setup
@@ -247,12 +275,15 @@ python scripts/00_check_apis.py     # live API smoke test
 $env:PYTHONPATH="src"
 python scripts/fetch_weather.py     # long, resumable — see below
 python -m firerisk.build all        # assemble the dataset
-python -m pytest                    # 68 tests
+python -m pytest                    # 106 tests
 ```
 
 Stages run individually: `firms`, `universe`, `samples`, `weather`, `features`, `all`.
 Every network stage caches to disk, so re-running costs nothing and an interrupted run
 resumes where it stopped. Output: `data/processed/dataset.parquet`.
+
+The v4 extension has its own steps, in
+[docs/DATASET.md](docs/DATASET.md#extension-2026-season-extra-columns-full-daily-panel).
 
 Modelling lives in the notebooks:
 
@@ -288,7 +319,8 @@ for whichever years have finished.
 1. **"No detection" ≠ "no fire".** VIIRS cannot see through cloud, and cloudy days are
    systematically wetter *and* less observable. Part of any learned "rain → no fire"
    relationship reflects satellite blindness rather than fire physics. This cannot be fixed
-   by sampling and is the most important caveat on every result here.
+   by sampling and is the most important caveat on every result here. A second satellite
+   puts a number on part of it: NOAA-20 saw fire on 0.72% of `label = 0` rows.
 2. Fires below the 375 m detection threshold are invisible, biasing labels toward larger
    events.
 3. The universe is previously-burned land, so the model does not generalise to never-burned
@@ -311,8 +343,8 @@ management.
 
 ## Status
 
-Complete: dataset pipeline, modelling, calibrated artifact, MODIS NDVI ingest.
-Planned: FastAPI service, Flutter app.
+Complete: dataset pipeline, modelling, calibrated artifact, MODIS NDVI ingest, v4 extension.
+Planned: 2026 NDVI, FastAPI service, Flutter app.
 
 Vegetation state was the largest remaining information gap and is now measured and
 closed. It is real (+0.0128 PR-AUC, 12/14 leave-one-year-out folds, p = 0.0007) and
@@ -324,9 +356,12 @@ NDVI result sets a low prior on it.
 
 ## Data sources
 
-- **NASA FIRMS** — https://firms.modaps.eosdis.nasa.gov/api/ (VIIRS SNPP, archive from 2012-01-20)
-- **Open-Meteo Archive** — https://archive-api.open-meteo.com/v1/archive (ERA5-Land)
+- **NASA FIRMS** — https://firms.modaps.eosdis.nasa.gov/api/ (VIIRS SNPP from 2012-01-20, NOAA-20 from 2018-04-01)
+- **Open-Meteo Archive** — https://archive-api.open-meteo.com/v1/archive (ERA5-Land, ECMWF IFS), and its [open data bucket](https://openmeteo.s3.amazonaws.com/)
 - **MODIS MOD13Q1 v061** — NDVI, 250 m, 16-day, via Google Earth Engine (LP DAAC, from 2000)
+- **ESA WorldCover 2021** — land cover, 10 m
+- **ALGEBA v1.0** — Landsat burned area 1984–2025, [doi:10.5281/zenodo.20276920](https://doi.org/10.5281/zenodo.20276920)
+- **Natural Earth** — country boundaries
 
 Rebuilding the vegetation features needs a free Earth Engine account
 (`scripts/fetch_ndvi.py`). Everything else needs only a FIRMS key, and the build
